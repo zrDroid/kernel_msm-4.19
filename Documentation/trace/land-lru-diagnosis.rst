@@ -227,3 +227,106 @@ one shot fired, the snapshot starts where expected, and the original
 warning and reaper behavior remain unchanged. After removal, check no
 LRU events remain subscribed. Static review alone cannot establish
 effective retention, on-device overhead or causality.
+
+Focused ownership pass (instead of streaming)
+---------------------------------------------
+
+Use this profile after the full trace showed a page credited to one memcg
+and later debited from another without an intervening LRU move. It retains
+only active-anon root pagevec insertions, vector/owner mismatches at pagevec
+insertion or final release, active-anon writes through the non-LRU-aware
+charge or migration helper, and unexpected listed active-anon uncharge. Normal LRU-aware charging still removes/reinserts an already
+listed page under the same node lock; these hooks do not modify that path.
+Legacy memsw swapout and task charge migration are not active on the
+land cgroup-v2 profile. No cgroup-ID or PID filter is required.
+
+The event uses PFN, flags, boot-local hashed memcg pointer tokens and a CSS
+serial. It never dereferences the pointer sampled from the page. A root
+fallback has no actual owner token but does have a chosen root token;
+an explicitly root-charged page has both. For vector events (sites 0 and
+1), ``chosen`` and ``css`` identify the vector owner, and both flag and owner
+fields repeat one observation. For writes (sites 2--4), the two values
+bracket the original store, ``chosen`` is unset, and ``css`` is the requested
+new charge or zero for a clear. Sites: 0 pagevec add, 1 final deletion,
+2 normal charge, 3 migration charge, 4 final uncharge.
+``suspect=1`` means either the observed owner (including root fallback)
+disagreed with the chosen vector or an active-anon page had PG_lru in
+at least one sample around an ownership store outside the LRU-aware
+path. The latter is a lead, not proof the bit stayed set during the
+write. An off-LRU active charge is useful context for a change between
+vector lookup and SetPageLRU; it is not itself a violation. This does
+not walk the physical list or retain page references. Code and event
+filter do not repair any discrepancy.
+
+With authorized root ADB and SELinux still enforcing, arm a new instance
+soon after boot. Do not enable the high-volume page, balance and TLB
+events for this run. Both stop triggers are instance-local; the first
+observed suspect event or underflow freezes the ring without doing
+host I/O while the phone is generating events.
+
+.. code-block:: sh
+
+   adb shell -T sh <<'ADB'
+   set -eu
+   test "$(id -u)" = 0
+   test "$(getenforce)" = Enforcing
+   T=/sys/kernel/tracing
+   [ -d "$T/instances" ] || T=/sys/kernel/debug/tracing
+   test -d "$T/events/lru_diag/lru_diag_owner"
+   I="$T/instances/land-lru-owner"
+   mkdir "$I"
+   cd "$I"
+   echo 0 > tracing_on
+   echo nop > current_tracer
+   echo global > trace_clock
+   echo 256 > buffer_size_kb
+   echo 1 > options/overwrite
+   O=events/lru_diag/lru_diag_owner
+   U=events/lru_diag/lru_diag_underflow
+   echo 1 > "$O/enable"
+   echo 1 > "$U/enable"
+   echo 'traceoff:1 if suspect == 1' > "$O/trigger"
+   echo 'traceoff:1' > "$U/trigger"
+   grep -Eq '^traceoff:count=1 if suspect == 1$' "$O/trigger"
+   grep -qx 'traceoff:count=1' "$U/trigger"
+   cat /proc/uptime
+   echo 1 > tracing_on
+   echo LAND_LRU_OWNER_BEGIN > trace_marker
+   echo 'Owner capture armed'
+   ADB
+
+Use the usual workload. After the run, read the bounded buffer once
+rather than draining a live pipe. If neither trigger fired, this command
+stops recording and saves a manual capture labeled by both trigger
+states. A consumed trigger with a missing matching trace line is
+incomplete evidence. A start marker and contiguous owner sequence do
+not cover time before arming, or stores outside the instrumented paths.
+
+.. code-block:: sh
+
+   adb shell -T sh <<'ADB' > land-lru-owner.txt
+   set -eu
+   T=/sys/kernel/tracing
+   [ -d "$T/instances/land-lru-owner" ] || T=/sys/kernel/debug/tracing
+   I="$T/instances/land-lru-owner"
+   cd "$I"
+   O=events/lru_diag/lru_diag_owner
+   U=events/lru_diag/lru_diag_underflow
+   uname -r
+   cat "$O/trigger" "$U/trigger"
+   echo 0 > tracing_on
+   for s in per_cpu/cpu*/stats; do echo "$s"; cat "$s"; done
+   cat trace
+   echo '!traceoff' > "$O/trigger"
+   echo '!traceoff' > "$U/trigger"
+   echo 0 > events/enable
+   cd "$T"
+   rmdir "$I"
+   ADB
+
+The ring uses about 2 MiB on the eight-CPU land target (plus tracing
+metadata); the text dump is bounded by the retained records, not by
+how long the device is used. Use the per-CPU overrun, commit overrun
+and dropped counts and the trace header when checking retention. The
+sequence is shared with the older diagnostics, so only interpret gaps
+as loss when no other sequenced diagnostic events were active.

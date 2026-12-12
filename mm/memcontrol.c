@@ -99,6 +99,72 @@ void lru_diag_record_page(struct page *page, struct lruvec *lruvec, int lru,
 			   page_to_nid(page), page_zonenum(page), lru, op,
 			   hpage_nr_pages(page), pfn, flags, ip);
 }
+/*
+ * The observed owner is only used as an identity token. Do not dereference
+ * it: the purpose of these hooks is to diagnose unstable ownership.
+ */
+static const void *lru_diag_owner_token(unsigned long data)
+{
+	return (const void *)(data & ~MEMCG_DATA_FLAGS_MASK);
+}
+
+void lru_diag_owner_vector(struct page *page, struct lruvec *lruvec,
+			   int lru, int site, unsigned long ip)
+{
+	struct mem_cgroup *chosen = lruvec_memcg(lruvec);
+	const void *owner, *effective;
+	unsigned long flags;
+	bool suspect;
+
+	if (!chosen || lru != LRU_ACTIVE_ANON)
+		return;
+
+	owner = lru_diag_owner_token(READ_ONCE(page->memcg_data));
+	effective = owner ? owner : root_mem_cgroup;
+	suspect = effective != chosen;
+	/* Retain root insertions as context, but not ordinary charged traffic. */
+	if (!suspect && (site != LRU_OWNER_PAGEVEC_ADD ||
+			 chosen != root_mem_cgroup))
+		return;
+
+	flags = READ_ONCE(page->flags);
+	trace_lru_diag_owner(lru_diag_next_seq(), page_to_pfn(page), site,
+			     suspect, flags, flags, owner, owner, chosen,
+			     chosen->css.serial_nr, ip);
+}
+
+static bool lru_diag_active_anon(unsigned long flags)
+{
+	const unsigned long expected = BIT(PG_active) | BIT(PG_swapbacked);
+
+	return (flags & (expected | BIT(PG_unevictable))) == expected;
+}
+
+static void lru_diag_owner_write(struct page *page, unsigned long before,
+				 unsigned long flags_before,
+				 struct mem_cgroup *new, int site,
+				 unsigned long ip)
+{
+	unsigned long flags_after = READ_ONCE(page->flags);
+	bool active_before = lru_diag_active_anon(flags_before);
+	bool active_after = lru_diag_active_anon(flags_after);
+	bool suspect = (active_before && (flags_before & BIT(PG_lru))) ||
+		       (active_after && (flags_after & BIT(PG_lru)));
+
+	/*
+	 * Keep off-LRU active charges as context for a race between vector
+	 * selection and SetPageLRU(). Do not trace ordinary fresh charges
+	 * or off-LRU clears.
+	 */
+	if (!suspect && (!new || (!active_before && !active_after)))
+		return;
+
+	trace_lru_diag_owner(lru_diag_next_seq(), page_to_pfn(page), site,
+			     suspect, flags_before, flags_after,
+			     lru_diag_owner_token(before),
+			     lru_diag_owner_token(READ_ONCE(page->memcg_data)),
+			     NULL, new ? new->css.serial_nr : 0, ip);
+}
 #endif
 
 
@@ -2463,9 +2529,13 @@ static void unlock_page_lru(struct page *page, int isolated)
 }
 
 static void commit_charge(struct page *page, struct mem_cgroup *memcg,
-			  bool lrucare)
+			  bool lrucare, int site, unsigned long caller)
 {
 	int isolated;
+#ifdef CONFIG_EVENT_TRACING
+	unsigned long owner_before = 0, flags_before = 0;
+	bool observe = !lrucare && lru_diag_owner_enabled();
+#endif
 
 	VM_BUG_ON_PAGE(page_memcg(page), page);
 
@@ -2490,7 +2560,18 @@ static void commit_charge(struct page *page, struct mem_cgroup *memcg,
 	 * - a page cache insertion, a swapin fault, or a migration
 	 *   have the page locked
 	 */
+#ifdef CONFIG_EVENT_TRACING
+	if (observe) {
+		owner_before = READ_ONCE(page->memcg_data);
+		flags_before = READ_ONCE(page->flags);
+	}
+#endif
 	page->memcg_data = (unsigned long)memcg;
+#ifdef CONFIG_EVENT_TRACING
+	if (observe)
+		lru_diag_owner_write(page, owner_before, flags_before, memcg,
+				     site, caller);
+#endif
 
 	if (lrucare)
 		unlock_page_lru(page, isolated);
@@ -6165,7 +6246,7 @@ void mem_cgroup_commit_charge(struct page *page, struct mem_cgroup *memcg,
 	if (!memcg)
 		return;
 
-	commit_charge(page, memcg, lrucare);
+	commit_charge(page, memcg, lrucare, LRU_OWNER_CHARGE, _RET_IP_);
 
 	local_irq_disable();
 	mem_cgroup_charge_statistics(memcg, page, compound, nr_pages);
@@ -6255,6 +6336,11 @@ static void uncharge_batch(const struct uncharge_gather *ug)
 
 static void uncharge_page(struct page *page, struct uncharge_gather *ug)
 {
+#ifdef CONFIG_EVENT_TRACING
+	unsigned long owner_before = 0, flags_before = 0;
+	bool observe = lru_diag_owner_enabled();
+#endif
+
 	VM_BUG_ON_PAGE(PageLRU(page), page);
 	VM_BUG_ON_PAGE(page_count(page) && !is_zone_device_page(page) &&
 			!PageHWPoison(page) , page);
@@ -6297,7 +6383,18 @@ static void uncharge_page(struct page *page, struct uncharge_gather *ug)
 	}
 
 	ug->dummy_page = page;
+#ifdef CONFIG_EVENT_TRACING
+	if (observe) {
+		owner_before = READ_ONCE(page->memcg_data);
+		flags_before = READ_ONCE(page->flags);
+	}
+#endif
 	page->memcg_data = 0;
+#ifdef CONFIG_EVENT_TRACING
+	if (observe)
+		lru_diag_owner_write(page, owner_before, flags_before, NULL,
+				     LRU_OWNER_UNCHARGE, _RET_IP_);
+#endif
 }
 
 static void uncharge_list(struct list_head *page_list)
@@ -6408,7 +6505,7 @@ void mem_cgroup_migrate(struct page *oldpage, struct page *newpage)
 		page_counter_charge(&memcg->memsw, nr_pages);
 	css_get_many(&memcg->css, nr_pages);
 
-	commit_charge(newpage, memcg, false);
+	commit_charge(newpage, memcg, false, LRU_OWNER_MIGRATE, _RET_IP_);
 
 	local_irq_save(flags);
 	mem_cgroup_charge_statistics(memcg, newpage, compound, nr_pages);

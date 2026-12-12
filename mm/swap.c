@@ -60,6 +60,10 @@ static __always_inline void del_final_lru_page(struct page *page,
 	unsigned long pfn, flags;
 	bool record = lru_diag_page_enabled();
 
+	if (lru_diag_owner_enabled())
+		lru_diag_owner_vector(page, lruvec, page_lru(page),
+				      LRU_OWNER_FINAL_DEL, _THIS_IP_);
+
 	if (record) {
 		pfn = page_to_pfn(page);
 		flags = READ_ONCE(page->flags);
@@ -934,6 +938,11 @@ static void __pagevec_lru_add_fn(struct page *page, struct lruvec *lruvec,
 	}
 
 	add_page_to_lru_list(page, lruvec, lru);
+#if defined(CONFIG_MEMCG) && defined(CONFIG_EVENT_TRACING)
+	if (lru_diag_owner_enabled())
+		lru_diag_owner_vector(page, lruvec, lru,
+				      LRU_OWNER_PAGEVEC_ADD, _THIS_IP_);
+#endif
 	trace_mm_lru_insertion(page, lru);
 }
 

@@ -9,6 +9,14 @@ enum lru_diag_page_op {
 	LRU_DIAG_BATCH,
 };
 
+enum lru_diag_owner_site {
+	LRU_OWNER_PAGEVEC_ADD,
+	LRU_OWNER_FINAL_DEL,
+	LRU_OWNER_CHARGE,
+	LRU_OWNER_MIGRATE,
+	LRU_OWNER_UNCHARGE,
+};
+
 #if defined(CONFIG_MEMCG) && defined(CONFIG_EVENT_TRACING)
 #include <linux/tracepoint.h>
 
@@ -16,6 +24,15 @@ struct page;
 struct lruvec;
 
 extern struct tracepoint __tracepoint_lru_diag_page;
+extern struct tracepoint __tracepoint_lru_diag_owner;
+
+static __always_inline bool lru_diag_owner_enabled(void)
+{
+	return static_key_false(&__tracepoint_lru_diag_owner.key);
+}
+
+void lru_diag_owner_vector(struct page *page, struct lruvec *lruvec,
+			   int lru, int site, unsigned long ip);
 
 u64 lru_diag_next_seq(void);
 void lru_diag_record_page(struct page *page, struct lruvec *lruvec, int lru,

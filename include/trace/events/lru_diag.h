@@ -121,6 +121,49 @@ TRACE_EVENT(lru_diag_tlb,
 		  __entry->fullmm, (void *)__entry->ip)
 );
 
+TRACE_EVENT(lru_diag_owner,
+	TP_PROTO(u64 seq, unsigned long pfn, int site, bool suspect,
+		 unsigned long flags_before, unsigned long flags_after,
+		 const void *before, const void *after, const void *chosen,
+		 u64 css, unsigned long ip),
+	TP_ARGS(seq, pfn, site, suspect, flags_before, flags_after,
+		before, after, chosen, css, ip),
+
+	TP_STRUCT__entry(
+		__field(u64, seq)
+		__field(unsigned long, pfn)
+		__field(int, site)
+		__field(bool, suspect)
+		__field(unsigned long, flags_before)
+		__field(unsigned long, flags_after)
+		__field(const void *, before)
+		__field(const void *, after)
+		__field(const void *, chosen)
+		__field(u64, css)
+		__field(unsigned long, ip)
+	),
+
+	TP_fast_assign(
+		__entry->seq = seq;
+		__entry->pfn = pfn;
+		__entry->site = site;
+		__entry->suspect = suspect;
+		__entry->flags_before = flags_before;
+		__entry->flags_after = flags_after;
+		__entry->before = before;
+		__entry->after = after;
+		__entry->chosen = chosen;
+		__entry->css = css;
+		__entry->ip = ip;
+	),
+
+	TP_printk("seq=%llu pfn=%lx site=%d suspect=%u flags=%lx/%lx owner=%p/%p chosen=%p css=%llu ip=%pS",
+		  __entry->seq, __entry->pfn, __entry->site, __entry->suspect,
+		  __entry->flags_before, __entry->flags_after,
+		  __entry->before, __entry->after, __entry->chosen,
+		  __entry->css, (void *)__entry->ip)
+);
+
 #endif
 
 #include <trace/define_trace.h>
