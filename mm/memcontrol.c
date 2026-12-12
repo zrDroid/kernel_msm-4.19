@@ -74,6 +74,34 @@
 
 #include <trace/events/vmscan.h>
 
+#ifdef CONFIG_EVENT_TRACING
+#define CREATE_TRACE_POINTS
+#include <trace/events/lru_diag.h>
+#undef CREATE_TRACE_POINTS
+
+static atomic64_t lru_diag_seq = ATOMIC64_INIT(0);
+
+u64 lru_diag_next_seq(void)
+{
+	return atomic64_inc_return(&lru_diag_seq);
+}
+
+void lru_diag_record_page(struct page *page, struct lruvec *lruvec, int lru,
+			 enum lru_diag_page_op op, unsigned long pfn,
+			 unsigned long flags, unsigned long ip)
+{
+	struct mem_cgroup *memcg = lruvec_memcg(lruvec);
+
+	if (!memcg)
+		return;
+
+	trace_lru_diag_page(lru_diag_next_seq(), memcg->css.serial_nr,
+			   page_to_nid(page), page_zonenum(page), lru, op,
+			   hpage_nr_pages(page), pfn, flags, ip);
+}
+#endif
+
+
 struct cgroup_subsys memory_cgrp_subsys __read_mostly;
 EXPORT_SYMBOL(memory_cgrp_subsys);
 
@@ -1185,6 +1213,19 @@ void mem_cgroup_update_lru_size(struct lruvec *lruvec, enum lru_list lru,
 		*lru_size += nr_pages;
 
 	size = *lru_size;
+#ifdef CONFIG_EVENT_TRACING
+	if (trace_lru_diag_balance_enabled()) {
+		unsigned long before = (unsigned long)size - min(nr_pages, 0);
+		unsigned long after = before + nr_pages;
+
+		trace_lru_diag_balance(lru_diag_next_seq(), mz->memcg->css.serial_nr,
+				       lruvec_pgdat(lruvec)->node_id, zid, lru,
+				       nr_pages, (long)before, (long)after,
+				       size < 0, _RET_IP_);
+	}
+	if (unlikely(size < 0))
+		trace_lru_diag_underflow(lruvec_pgdat(lruvec)->node_id);
+#endif
 	if (WARN_ONCE(size < 0,
 		"%s(%p, %d, %d): lru_size %ld\n",
 		__func__, lruvec, lru, nr_pages, size)) {

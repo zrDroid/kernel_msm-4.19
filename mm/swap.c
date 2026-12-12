@@ -52,6 +52,29 @@ static DEFINE_PER_CPU(struct pagevec, lru_lazyfree_pvecs);
 static DEFINE_PER_CPU(struct pagevec, activate_page_pvecs);
 #endif
 
+static __always_inline void del_final_lru_page(struct page *page,
+					      struct lruvec *lruvec)
+{
+	enum lru_list lru;
+#if defined(CONFIG_MEMCG) && defined(CONFIG_EVENT_TRACING)
+	unsigned long pfn, flags;
+	bool record = lru_diag_page_enabled();
+
+	if (record) {
+		pfn = page_to_pfn(page);
+		flags = READ_ONCE(page->flags);
+	}
+#endif
+	__ClearPageLRU(page);
+	lru = page_off_lru(page);
+#if defined(CONFIG_MEMCG) && defined(CONFIG_EVENT_TRACING)
+	if (record)
+		lru_diag_record_page(page, lruvec, lru, LRU_DIAG_FINAL,
+				     pfn, flags, _THIS_IP_);
+#endif
+	__del_page_from_lru_list(page, lruvec, lru);
+}
+
 /*
  * This path almost never happens for VM activity - pages are normally
  * freed via pagevecs.  But it gets used by networking.
@@ -66,8 +89,7 @@ static void __page_cache_release(struct page *page)
 		spin_lock_irqsave(zone_lru_lock(zone), flags);
 		lruvec = mem_cgroup_page_lruvec(page, zone->zone_pgdat);
 		VM_BUG_ON_PAGE(!PageLRU(page), page);
-		__ClearPageLRU(page);
-		del_page_from_lru_list(page, lruvec, page_off_lru(page));
+		del_final_lru_page(page, lruvec);
 		spin_unlock_irqrestore(zone_lru_lock(zone), flags);
 	}
 	__ClearPageWaiters(page);
@@ -783,8 +805,7 @@ void release_pages(struct page **pages, int nr)
 
 			lruvec = mem_cgroup_page_lruvec(page, locked_pgdat);
 			VM_BUG_ON_PAGE(!PageLRU(page), page);
-			__ClearPageLRU(page);
-			del_page_from_lru_list(page, lruvec, page_off_lru(page));
+			del_final_lru_page(page, lruvec);
 		}
 
 		__ClearPageWaiters(page);

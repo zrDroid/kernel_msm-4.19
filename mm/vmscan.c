@@ -1746,6 +1746,10 @@ static unsigned long isolate_lru_pages(unsigned long nr_to_scan,
 	     scan < nr_to_scan && nr_taken < nr_to_scan && !list_empty(src);
 	     total_scan++) {
 		struct page *page;
+#if defined(CONFIG_MEMCG) && defined(CONFIG_EVENT_TRACING)
+		unsigned long flags;
+		bool record;
+#endif
 
 		page = lru_to_page(src);
 		prefetchw_prev_lru_page(page, src, flags);
@@ -1765,8 +1769,19 @@ static unsigned long isolate_lru_pages(unsigned long nr_to_scan,
 		 * pages, triggering a premature OOM.
 		 */
 		scan++;
+#if defined(CONFIG_MEMCG) && defined(CONFIG_EVENT_TRACING)
+		record = lru_diag_page_enabled();
+		if (record)
+			flags = READ_ONCE(page->flags);
+#endif
 		switch (__isolate_lru_page(page, mode)) {
 		case 0:
+#if defined(CONFIG_MEMCG) && defined(CONFIG_EVENT_TRACING)
+			if (record)
+				lru_diag_record_page(page, lruvec, lru, LRU_DIAG_BATCH,
+						     page_to_pfn(page), flags,
+						     _THIS_IP_);
+#endif
 			nr_pages = hpage_nr_pages(page);
 			nr_taken += nr_pages;
 			nr_zone_taken[page_zonenum(page)] += nr_pages;
@@ -2118,6 +2133,7 @@ static unsigned move_active_pages_to_lru(struct lruvec *lruvec,
 		SetPageLRU(page);
 
 		nr_pages = hpage_nr_pages(page);
+		lru_diag_note_page(page, lruvec, lru, LRU_DIAG_ADD);
 		update_lru_size(lruvec, lru, page_zonenum(page), nr_pages);
 		list_move(&page->lru, &lruvec->lists[lru]);
 

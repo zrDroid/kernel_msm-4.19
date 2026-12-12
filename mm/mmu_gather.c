@@ -11,6 +11,27 @@
 #include <asm/pgalloc.h>
 #include <asm/tlb.h>
 
+#if defined(CONFIG_MEMCG) && defined(CONFIG_EVENT_TRACING)
+#include <linux/lru_diag.h>
+#include <trace/events/lru_diag.h>
+
+enum lru_diag_tlb_phase {
+	LRU_DIAG_GATHER,
+	LRU_DIAG_FREE_BEGIN,
+	LRU_DIAG_FREE_END,
+};
+
+#define lru_diag_note_tlb(tlb, phase, ip)					\
+	do {								\
+		if (trace_lru_diag_tlb_enabled())			\
+			trace_lru_diag_tlb(lru_diag_next_seq(), tlb,	\
+					   (tlb)->mm, phase,		\
+					   (tlb)->fullmm, ip);		\
+	} while (0)
+#else
+#define lru_diag_note_tlb(tlb, phase, ip) do { } while (0)
+#endif
+
 #ifndef CONFIG_HAVE_MMU_GATHER_NO_GATHER
 
 static bool tlb_next_batch(struct mmu_gather *tlb)
@@ -188,7 +209,9 @@ static void tlb_flush_mmu_free(struct mmu_gather *tlb)
 void tlb_flush_mmu(struct mmu_gather *tlb)
 {
 	tlb_flush_mmu_tlbonly(tlb);
+	lru_diag_note_tlb(tlb, LRU_DIAG_FREE_BEGIN, _RET_IP_);
 	tlb_flush_mmu_free(tlb);
+	lru_diag_note_tlb(tlb, LRU_DIAG_FREE_END, _RET_IP_);
 }
 
 /**
@@ -210,6 +233,7 @@ void tlb_gather_mmu(struct mmu_gather *tlb, struct mm_struct *mm,
 
 	/* Is it from 0 to ~0? */
 	tlb->fullmm     = !(start | (end+1));
+	lru_diag_note_tlb(tlb, LRU_DIAG_GATHER, _RET_IP_);
 
 #ifndef CONFIG_HAVE_MMU_GATHER_NO_GATHER
 	tlb->need_flush_all = 0;
