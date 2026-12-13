@@ -740,7 +740,8 @@ static int msm_rpm_flush_requests(bool print)
 
 		ret = msm_rpm_trysend_smd_buffer(s->buf, get_buf_len(s->buf));
 
-		WARN_ON(ret != 0);
+		if (WARN_ON(ret != 0))
+			return ret;
 		trace_rpm_smd_send_sleep_set(get_msg_id(s->buf), type, id);
 
 		s->valid = false;
